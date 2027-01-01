@@ -1,13 +1,13 @@
 # UniFi New Device Monitor
 
-A lightweight self-hosted service that watches the official local UniFi Network API and sends a Discord notification **only when a previously unseen MAC address appears**.
+A lightweight self-hosted service that watches the official local UniFi Network API and sends a notification **only when a previously unseen MAC address appears**.
 
 It also provides a small LAN-only web UI for viewing the learned-device database and forgetting old devices. Forgetting a device causes it to be treated as new the next time the monitor sees it.
 
 ## Features
 
 - Alerts only for devices not previously recorded by the monitor
-- Discord webhook notifications
+- Notifications by Discord, email, ntfy, Telegram, Pushover, or generic webhook, in any combination
 - Uses the official local UniFi Network API
 - SQLite device history with no automatic expiration
 - Simple dark-mode web UI on TCP/8080
@@ -25,7 +25,7 @@ UniFi Network
      |
      | Local API
      v
-UniFi Monitor ---------> Discord
+UniFi Monitor ---------> Discord / email / ntfy / ...
      |
      v
  devices.db
@@ -36,7 +36,7 @@ UniFi Monitor ---------> Discord
 
 On the first run, every currently connected UniFi client is inserted into `devices.db` as the trusted baseline. No notifications are sent for that initial import.
 
-Afterward, the monitor polls UniFi at the configured interval. If a connected client's MAC address does not exist in SQLite, the service sends one Discord alert and records the device.
+Afterward, the monitor polls UniFi at the configured interval. If a connected client's MAC address does not exist in SQLite, the service sends one alert to each configured channel and records the device.
 
 Rows do not expire automatically. A known device can therefore disappear for months and return without being reported as new.
 
@@ -44,7 +44,7 @@ Rows do not expire automatically. A known device can therefore disappear for mon
 
 - UniFi Network with Local Application API / Integrations support
 - A UniFi API key
-- Discord webhook
+- An account or server for at least one notification channel
 - Debian/Ubuntu-based LXC or VM
 - Network access from the monitor to the UniFi gateway
 
@@ -65,7 +65,7 @@ The installer will:
 3. Download a Debian 12 LXC template if necessary.
 4. Create an unprivileged LXC with DHCP networking.
 5. Run the application installer inside the new container.
-6. Prompt for the UniFi API key and Discord webhook.
+6. Prompt for the UniFi API key and notification channels.
 7. Automatically discover the UniFi Site ID.
 8. Start the monitor and web UI.
 
@@ -90,8 +90,8 @@ The installer prompts for:
 
 - UniFi gateway URL
 - UniFi API key
-- Discord webhook URL
 - Polling interval
+- Notification channels
 
 It automatically calls `/v1/sites` to discover the site ID. If more than one site is returned, it asks which site to monitor.
 
@@ -111,9 +111,34 @@ For UniFi OS gateways, the application uses the Network proxy path:
 /proxy/network/integration/v1/...
 ```
 
-## Discord alert
+## Notifications
 
-A new device produces an embed similar to:
+A channel is on when its settings are filled in `config.env`, and off when they are blank. Use as many as you like.
+
+| Channel | Required settings | Optional settings |
+| --- | --- | --- |
+| Discord | `DISCORD_WEBHOOK` | |
+| Email (SMTP) | `SMTP_HOST`, `EMAIL_TO` | `SMTP_SECURITY`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` |
+| ntfy | `NTFY_URL` (full topic URL) | `NTFY_TOKEN` |
+| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | |
+| Pushover | `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | |
+| Webhook | `WEBHOOK_URL` | |
+
+Notes:
+
+- **Email:** `SMTP_SECURITY` is `starttls` (default, port 587), `ssl` (port 465), or `none`. `EMAIL_FROM` defaults to `SMTP_USERNAME`. Gmail requires an [app password](https://support.google.com/accounts/answer/185833), not your normal password.
+- **ntfy:** anyone who knows a topic name on the public ntfy.sh server can read it, so pick one that is hard to guess.
+- **Webhook:** sends a JSON `POST` with `event`, `title`, `description`, `message`, and a `device` object containing `name`, `connection`, `ip`, `mac`, and `connected_at`. Works with Home Assistant, n8n, Node-RED, and similar tools.
+
+Send a test to every configured channel:
+
+```bash
+python3 /opt/unifi-monitor/unifi_monitor.py --test
+```
+
+If some channels fail, the others still deliver, the failure is logged, and the device is recorded. If every channel fails, the alert is retried on the next poll.
+
+A new device produces an alert similar to:
 
 ```text
 ⚠️ New Device Detected
@@ -208,10 +233,12 @@ Example:
 UNIFI_URL=https://192.168.0.1
 UNIFI_SITE_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 UNIFI_API_KEY=...
-DISCORD_WEBHOOK=https://discord.com/api/webhooks/...
 POLL_INTERVAL=60
 VERIFY_TLS=false
+DISCORD_WEBHOOK=https://discord.com/api/webhooks/...
 ```
+
+See `config.env.example` for every notification setting. Write values as-is, without quotes.
 
 The installer sets permissions to `0600` because this file contains credentials.
 
@@ -229,7 +256,7 @@ Re-run the existing-LXC installer:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/michaelkpeters/Unifi-Device-Monitor/main/install.sh)"
 ```
 
-When an existing configuration is detected, choose to keep it. Application files and systemd units will be refreshed while `devices.db` remains untouched.
+When an existing configuration is detected, choose to keep it. You can then add or change notification channels. Application files and systemd units will be refreshed while `devices.db` remains untouched.
 
 ## Security notes
 
@@ -248,11 +275,14 @@ VERIFY_TLS=true
 ```text
 .
 ├── app/
+│   ├── notifiers.py
 │   ├── unifi_monitor.py
 │   └── webui.py
 ├── systemd/
 │   ├── unifi-monitor.service
 │   └── unifi-monitor-web.service
+├── tests/
+│   └── test_notifications.py
 ├── config.env.example
 ├── install.sh
 ├── proxmox-install.sh

@@ -69,7 +69,7 @@ pct exec "$CTID" -- bash -lc 'getent hosts raw.githubusercontent.com >/dev/null 
 
 ok "LXC created"
 echo
-warn "The application installer is interactive. You will now enter the UniFi API key and Discord webhook inside the LXC session."
+warn "The application installer is interactive. You will now enter the UniFi API key and notification settings inside the LXC session."
 echo
 pct exec "$CTID" -- bash -lc "bash -c \"\$(curl -fsSL '$INSTALL_URL')\""
 

@@ -15,6 +15,59 @@ ok(){ echo -e "${green}✔${reset} $*"; }
 warn(){ echo -e "${yellow}!${reset} $*"; }
 die(){ echo -e "${red}ERROR:${reset} $*" >&2; exit 1; }
 
+# Read and write config.env as plain text. It is never sourced: values such as
+# SMTP passwords may contain spaces, $ or other characters special to the shell.
+cfg_get(){ sed -n "s/^$1=//p" "$CONFIG_FILE" | tail -n 1; }
+cfg_set(){
+  local tmp
+  tmp=$(mktemp "${CONFIG_FILE}.XXXXXX")
+  grep -v "^$1=" "$CONFIG_FILE" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  mv "$tmp" "$CONFIG_FILE"
+}
+# ask KEY PROMPT [DEFAULT]      ask_secret KEY PROMPT
+ask(){ local v; read -r -p "$2${3:+ [$3]}: " v; cfg_set "$1" "${v:-${3:-}}"; }
+ask_secret(){ local v; read -r -s -p "$2: " v; echo; cfg_set "$1" "$v"; }
+
+configure_notifications(){
+  local choice port
+  while true; do
+    echo
+    echo "Notification channels (add as many as you like):"
+    echo "  1) Discord    2) Email (SMTP)    3) ntfy"
+    echo "  4) Telegram   5) Pushover        6) Generic JSON webhook"
+    read -r -p "Choose a channel to set up, or press Enter when done: " choice
+    case "$choice" in
+      "") break ;;
+      1) ask_secret DISCORD_WEBHOOK "Discord webhook URL" ;;
+      2)
+        ask SMTP_HOST "SMTP server" "smtp.gmail.com"
+        ask SMTP_SECURITY "Security: starttls, ssl or none" "starttls"
+        port=587; if [[ "$(cfg_get SMTP_SECURITY)" == ssl ]]; then port=465; fi
+        ask SMTP_PORT "SMTP port" "$port"
+        ask SMTP_USERNAME "SMTP username (blank for no login)"
+        ask_secret SMTP_PASSWORD "SMTP password (Gmail needs an app password)"
+        ask EMAIL_FROM "From address" "$(cfg_get SMTP_USERNAME)"
+        ask EMAIL_TO "To address (comma-separated for several)" "$(cfg_get EMAIL_FROM)"
+        ;;
+      3)
+        ask NTFY_URL "ntfy topic URL, e.g. https://ntfy.sh/my-secret-topic"
+        ask_secret NTFY_TOKEN "ntfy access token (blank if not needed)"
+        ;;
+      4)
+        ask_secret TELEGRAM_BOT_TOKEN "Telegram bot token"
+        ask TELEGRAM_CHAT_ID "Telegram chat ID"
+        ;;
+      5)
+        ask_secret PUSHOVER_APP_TOKEN "Pushover application token"
+        ask_secret PUSHOVER_USER_KEY "Pushover user key"
+        ;;
+      6) ask_secret WEBHOOK_URL "Webhook URL" ;;
+      *) warn "Enter a number from 1 to 6." ;;
+    esac
+  done
+}
+
 [[ $EUID -eq 0 ]] || die "Run this installer as root."
 command -v apt-get >/dev/null || die "This installer currently supports Debian/Ubuntu-based systems."
 
@@ -27,7 +80,7 @@ cat <<'BANNER'
 | |_| | | | | | |   | | |   | |  | | (_) | | | | | (_) | |   
  \___/|_| |_|_\_|   |_|_|   \_|  |_/\___/|_| |_|_|\___/|_|   
 
-New-device detection for UniFi + Discord + Web UI
+New-device detection for UniFi + Notifications + Web UI
 BANNER
 
 if [[ "$REPO_SLUG" == YOUR_GITHUB_USERNAME/* ]]; then
@@ -43,6 +96,7 @@ mkdir -p "$APP_DIR"
 
 info "Downloading application files"
 curl -fsSL "$RAW_BASE/app/unifi_monitor.py" -o "$APP_DIR/unifi_monitor.py"
+curl -fsSL "$RAW_BASE/app/notifiers.py" -o "$APP_DIR/notifiers.py"
 curl -fsSL "$RAW_BASE/app/webui.py" -o "$APP_DIR/webui.py"
 curl -fsSL "$RAW_BASE/systemd/unifi-monitor.service" -o /etc/systemd/system/unifi-monitor.service
 curl -fsSL "$RAW_BASE/systemd/unifi-monitor-web.service" -o /etc/systemd/system/unifi-monitor-web.service
@@ -81,28 +135,36 @@ if [[ ! "$KEEP_CONFIG" =~ ^[Yy]$ ]]; then
     UNIFI_SITE_ID=$(python3 -c 'import json,sys; n=int(sys.argv[1]); d=json.load(sys.stdin); d=d.get("data",d) if isinstance(d,dict) else d; print(d[n-1]["id"])' "$SITE_NUM" <<<"$SITE_JSON")
   fi
 
-  read -r -s -p "Discord webhook URL: " DISCORD_WEBHOOK; echo
-  [[ -n "$DISCORD_WEBHOOK" ]] || die "Discord webhook cannot be blank."
   read -r -p "Polling interval in seconds [60]: " POLL_INTERVAL
   POLL_INTERVAL=${POLL_INTERVAL:-60}
 
+  (umask 077; : > "$CONFIG_FILE")
   cat > "$CONFIG_FILE" <<CFG
 UNIFI_URL=$UNIFI_URL
 UNIFI_SITE_ID=$UNIFI_SITE_ID
 UNIFI_API_KEY=$UNIFI_API_KEY
-DISCORD_WEBHOOK=$DISCORD_WEBHOOK
 POLL_INTERVAL=$POLL_INTERVAL
 VERIFY_TLS=false
 CFG
   chmod 600 "$CONFIG_FILE"
   ok "Configuration saved"
+  configure_notifications
+else
+  read -r -p "Add or change notification channels? [y/N]: " EDIT_CHANNELS
+  if [[ "$EDIT_CHANNELS" =~ ^[Yy]$ ]]; then configure_notifications; fi
 fi
 
 info "Testing UniFi client access"
-set -a; source "$CONFIG_FILE"; set +a
+UNIFI_URL=$(cfg_get UNIFI_URL); UNIFI_SITE_ID=$(cfg_get UNIFI_SITE_ID); UNIFI_API_KEY=$(cfg_get UNIFI_API_KEY)
 CLIENT_JSON=$(curl -ksSf "$UNIFI_URL/proxy/network/integration/v1/sites/$UNIFI_SITE_ID/clients?limit=200" -H "Accept: application/json" -H "X-API-Key: $UNIFI_API_KEY") || die "Site client query failed."
 CLIENT_COUNT=$(python3 -c 'import json,sys; d=json.load(sys.stdin); d=d.get("data",d) if isinstance(d,dict) else d; print(len(d))' <<<"$CLIENT_JSON")
 ok "UniFi API returned $CLIENT_COUNT connected clients"
+
+echo
+read -r -p "Send a test notification to every configured channel? [Y/n]: " SEND_TEST
+if [[ ! "$SEND_TEST" =~ ^[Nn]$ ]]; then
+  python3 "$APP_DIR/unifi_monitor.py" --test || warn "Not every test was delivered. Re-run this installer or edit $CONFIG_FILE to fix it."
+fi
 
 systemctl daemon-reload
 systemctl enable unifi-monitor.service unifi-monitor-web.service >/dev/null
@@ -120,6 +182,7 @@ echo "Database:   ${DB_FILE}"
 echo "Monitor:    systemctl status unifi-monitor"
 echo "Web UI:     systemctl status unifi-monitor-web"
 echo "Live logs:  journalctl -u unifi-monitor -f"
+echo "Test alert: python3 ${APP_DIR}/unifi_monitor.py --test"
 echo
 if [[ -f "$DB_FILE" ]]; then
   KNOWN=$(sqlite3 "$DB_FILE" 'SELECT COUNT(*) FROM devices;' 2>/dev/null || echo 0)
