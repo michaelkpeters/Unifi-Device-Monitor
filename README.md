@@ -12,6 +12,7 @@ It also provides a small LAN-only web UI for viewing the learned-device database
 - SQLite device history with no automatic expiration
 - Simple dark-mode web UI on TCP/8080
 - Search by device name, IP address, or MAC address
+- **Settings** tab to view, add, edit, test, and delete notification channels
 - One-click **Forget** action for old devices
 - Initial baseline prevents alert storms during first installation
 - Runs as two systemd services
@@ -130,6 +131,8 @@ Notes:
 - **ntfy:** anyone who knows a topic name on the public ntfy.sh server can read it, so pick one that is hard to guess.
 - **Webhook:** sends a JSON `POST` with `event`, `title`, `description`, `message`, and a `device` object containing `name`, `connection`, `ip`, `mac`, and `connected_at`. Works with Home Assistant, n8n, Node-RED, and similar tools.
 
+The easiest way to manage channels is the web UI's **Settings** tab. Changes there apply from the next poll, with no restart.
+
 Send a test to every configured channel:
 
 ```bash
@@ -167,6 +170,12 @@ The web UI displays:
 - First seen by this monitor
 - Last seen by this monitor
 - Forget button
+
+### Settings
+
+The **Settings** tab lists every notification channel, with buttons to set up, edit, test, and delete each one. It writes to `config.env`.
+
+Saved passwords, tokens, and webhook URLs are never shown. Leave one blank when editing to keep it. If you change the mail server or ntfy URL, you must enter its password or token again.
 
 ### Forgetting a device
 
@@ -242,7 +251,7 @@ See `config.env.example` for every notification setting. Write values as-is, wit
 
 The installer sets permissions to `0600` because this file contains credentials.
 
-After editing it, restart the monitor:
+Notification changes are picked up on the next poll. After editing any other setting, restart the monitor:
 
 ```bash
 systemctl restart unifi-monitor
@@ -260,7 +269,7 @@ When an existing configuration is detected, choose to keep it. You can then add 
 
 ## Security notes
 
-The web UI intentionally has **no authentication**. It is designed for a trusted home LAN or VPN.
+The web UI intentionally has **no authentication**. It is designed for a trusted home LAN or VPN. Anyone who can reach it can change or delete notification channels, so restrict access to people you trust.
 
 Do not expose TCP/8080 directly to the Internet. If remote access is required, use a VPN or place the service behind an authenticated reverse proxy.
 
@@ -282,7 +291,8 @@ VERIFY_TLS=true
 │   ├── unifi-monitor.service
 │   └── unifi-monitor-web.service
 ├── tests/
-│   └── test_notifications.py
+│   ├── test_notifications.py
+│   └── test_webui.py
 ├── config.env.example
 ├── install.sh
 ├── proxmox-install.sh

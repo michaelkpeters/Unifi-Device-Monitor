@@ -4,11 +4,13 @@ A channel is enabled by filling in its settings in config.env. Any number of
 channels can be enabled at once.
 
 To add another channel: write a send_xxx(alert) function that raises on
-failure, then add it to CHANNELS with the settings it requires.
+failure, add it to CHANNELS with the settings it requires, and describe its
+settings in FORMS so it appears on the web UI's Settings tab.
 """
 import os
 import smtplib
 import ssl
+import tempfile
 from email.message import EmailMessage
 
 import requests
@@ -160,6 +162,84 @@ CHANNELS = {
 }
 
 
+# name -> (label, [(setting, label, kind, hint)]) for the web UI.
+# kind is text, secret (never shown again once saved) or a tuple of choices.
+FORMS = {
+    "discord": ("Discord", [
+        ("DISCORD_WEBHOOK", "Webhook URL", "secret", ""),
+    ]),
+    "email": ("Email (SMTP)", [
+        ("SMTP_HOST", "SMTP server", "text", "e.g. smtp.gmail.com"),
+        ("SMTP_SECURITY", "Security", ("starttls", "ssl", "none"), ""),
+        ("SMTP_PORT", "Port", "text", "blank = 587, or 465 for ssl"),
+        ("SMTP_USERNAME", "Username", "text", "blank for no login"),
+        ("SMTP_PASSWORD", "Password", "secret", "Gmail needs an app password"),
+        ("EMAIL_FROM", "From address", "text", "blank = username"),
+        ("EMAIL_TO", "To address", "text", "separate several with commas"),
+    ]),
+    "ntfy": ("ntfy", [
+        ("NTFY_URL", "Topic URL", "text", "e.g. https://ntfy.sh/my-secret-topic"),
+        ("NTFY_TOKEN", "Access token", "secret", "only if the topic needs one"),
+    ]),
+    "telegram": ("Telegram", [
+        ("TELEGRAM_BOT_TOKEN", "Bot token", "secret", ""),
+        ("TELEGRAM_CHAT_ID", "Chat ID", "text", ""),
+    ]),
+    "pushover": ("Pushover", [
+        ("PUSHOVER_APP_TOKEN", "Application token", "secret", ""),
+        ("PUSHOVER_USER_KEY", "User key", "secret", ""),
+    ]),
+    "webhook": ("Generic webhook", [
+        ("WEBHOOK_URL", "URL", "secret", "receives a JSON POST"),
+    ]),
+}
+
+
+def read_config(path):
+    values = {}
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    return values
+
+
+def load_settings(path):
+    """Refresh the notification settings from config.env."""
+    values = read_config(path)
+    for _, fields in FORMS.values():
+        for key, *_ in fields:
+            os.environ[key] = values.get(key, "")
+
+
+def write_settings(path, changes):
+    """Update settings in config.env, keeping comments and everything else."""
+    if any("\n" in v or "\r" in v or "\0" in v for v in changes.values()):
+        raise ValueError("Settings must be a single line")
+    remaining = dict(changes)
+    lines = []
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            key = raw.split("=", 1)[0].strip()
+            if key not in changes:
+                lines.append(raw.rstrip("\n"))
+            elif key in remaining:
+                lines.append(f"{key}={remaining.pop(key)}")
+    lines += [f"{key}={value}" for key, value in remaining.items()]
+    # Replace in one step so the monitor never reads a half-written file.
+    # mkstemp creates the file readable by its owner only.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="config.env.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def enabled_channels():
     return [name for name, (_, required) in CHANNELS.items() if all(env(k) for k in required)]
 
@@ -174,10 +254,12 @@ def describe_error(exc):
     return f"{type(exc).__name__}: {exc}"
 
 
-def notify(alert):
-    """Send to every enabled channel. Returns {channel: error or None}."""
+def notify(alert, only=None):
+    """Send to every enabled channel, or just one. Returns {channel: error or None}."""
     results = {}
     for name in enabled_channels():
+        if only and name != only:
+            continue
         try:
             CHANNELS[name][0](alert)
             results[name] = None

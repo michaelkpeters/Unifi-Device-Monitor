@@ -123,6 +123,8 @@ def monitor():
 
     while True:
         try:
+            # Pick up changes made on the web UI's Settings tab.
+            notifiers.load_settings(CONFIG_FILE)
             clients = get_clients()
             now = datetime.now(timezone.utc).isoformat()
             for client in clients:

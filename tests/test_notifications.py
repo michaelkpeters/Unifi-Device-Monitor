@@ -130,6 +130,7 @@ class NotificationTests(unittest.TestCase):
             polls = [[known], [known, CLIENT], [known, CLIENT], [known, CLIENT]]
             outcomes = [{"a": "down", "b": "down"}, {"a": "down", "b": None}]
             with mock.patch.object(monitor, "db_connect", return_value=conn), \
+                 mock.patch.object(monitor, "CONFIG_FILE", config), \
                  mock.patch.object(monitor, "get_clients", side_effect=polls), \
                  mock.patch.object(monitor.time, "sleep", side_effect=[None, None, Stop]), \
                  mock.patch.object(monitor.notifiers, "notify", side_effect=outcomes) as notify:
