@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import os
+import sys
 import time
 import sqlite3
 import requests
 import urllib3
 from datetime import datetime, timezone
+
+import notifiers
 
 BASE_DIR = "/opt/unifi-monitor"
 CONFIG_FILE = f"{BASE_DIR}/config.env"
@@ -27,7 +30,6 @@ load_env(CONFIG_FILE)
 UNIFI_URL = os.environ["UNIFI_URL"].rstrip("/")
 SITE_ID = os.environ["UNIFI_SITE_ID"]
 API_KEY = os.environ["UNIFI_API_KEY"]
-DISCORD_WEBHOOK = os.environ["DISCORD_WEBHOOK"]
 POLL_INTERVAL = max(10, int(os.getenv("POLL_INTERVAL", "60")))
 VERIFY_TLS = os.getenv("VERIFY_TLS", "false").lower() in ("1", "true", "yes")
 
@@ -62,25 +64,24 @@ def get_clients():
     return payload.get("data", payload if isinstance(payload, list) else [])
 
 
-def send_discord_alert(client):
-    name = client.get("name") or "Unknown"
-    mac = client.get("macAddress", "Unknown")
-    ip = client.get("ipAddress", "Unknown")
-    ctype = client.get("type", "Unknown")
-    connected_at = client.get("connectedAt", "Unknown")
-    embed = {
-        "title": "⚠️ New Device Detected",
-        "description": "A previously unseen device connected to the network.",
-        "fields": [
-            {"name": "Device", "value": name, "inline": True},
-            {"name": "Connection", "value": ctype, "inline": True},
-            {"name": "IP Address", "value": ip, "inline": True},
-            {"name": "MAC Address", "value": mac, "inline": True},
-            {"name": "Connected At", "value": connected_at, "inline": False},
-        ],
-    }
-    r = requests.post(DISCORD_WEBHOOK, json={"username": "UniFi Monitor", "embeds": [embed]}, timeout=15)
-    r.raise_for_status()
+def send_alert(client):
+    """Return True if the device can be recorded as known."""
+    results = notifiers.notify(notifiers.build_alert(client))
+    for channel, error in results.items():
+        print(f"ALERT {channel}: {'FAILED - ' + error if error else 'sent'}", flush=True)
+    # One delivery is enough. If every channel failed, leave the device unknown
+    # so the alert is retried on the next poll.
+    return not results or None in results.values()
+
+
+def send_test():
+    results = notifiers.notify(notifiers.build_test_alert())
+    if not results:
+        print("No notification channels are configured.")
+        return 1
+    for channel, error in results.items():
+        print(f"{channel}: {'FAILED - ' + error if error else 'sent'}")
+    return 1 if any(results.values()) else 0
 
 
 def upsert_known(conn, client, now):
@@ -110,6 +111,8 @@ def baseline_devices(conn, clients):
 
 
 def monitor():
+    channels = notifiers.enabled_channels()
+    print(f"Notification channels: {', '.join(channels) or 'NONE - new devices will only be logged'}", flush=True)
     conn = db_connect()
     count = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
     if count == 0:
@@ -120,6 +123,8 @@ def monitor():
 
     while True:
         try:
+            # Pick up changes made on the web UI's Settings tab.
+            notifiers.load_settings(CONFIG_FILE)
             clients = get_clients()
             now = datetime.now(timezone.utc).isoformat()
             for client in clients:
@@ -129,11 +134,14 @@ def monitor():
                 exists = conn.execute("SELECT 1 FROM devices WHERE mac=?", (mac,)).fetchone()
                 if not exists:
                     print(f"NEW DEVICE: {client.get('name') or 'Unknown'} {mac}", flush=True)
-                    send_discord_alert(client)
+                    conn.commit()  # release the write lock while alerts are sent
+                    if not send_alert(client):
+                        continue
                     conn.execute(
                         "INSERT INTO devices(mac,name,ip,connection_type,first_seen,last_seen) VALUES(?,?,?,?,?,?)",
                         (mac, client.get("name"), client.get("ipAddress"), client.get("type"), now, now),
                     )
+                    conn.commit()
                 else:
                     conn.execute(
                         "UPDATE devices SET name=?,ip=?,connection_type=?,last_seen=? WHERE mac=?",
@@ -146,4 +154,6 @@ def monitor():
 
 
 if __name__ == "__main__":
+    if "--test" in sys.argv[1:]:
+        sys.exit(send_test())
     monitor()
