@@ -112,6 +112,9 @@ else
 fi
 
 if [[ ! "$KEEP_CONFIG" =~ ^[Yy]$ ]]; then
+  # Entering new settings must not silently turn off the web UI login.
+  WEBUI_PASSWORD_HASH=""
+  if [[ -f "$CONFIG_FILE" ]]; then WEBUI_PASSWORD_HASH=$(cfg_get WEBUI_PASSWORD_HASH); fi
   echo
   read -r -p "UniFi gateway URL [https://192.168.0.1]: " UNIFI_URL
   UNIFI_URL=${UNIFI_URL:-https://192.168.0.1}
@@ -145,6 +148,7 @@ UNIFI_SITE_ID=$UNIFI_SITE_ID
 UNIFI_API_KEY=$UNIFI_API_KEY
 POLL_INTERVAL=$POLL_INTERVAL
 VERIFY_TLS=false
+WEBUI_PASSWORD_HASH=$WEBUI_PASSWORD_HASH
 CFG
   chmod 600 "$CONFIG_FILE"
   ok "Configuration saved"
@@ -188,4 +192,7 @@ if [[ -f "$DB_FILE" ]]; then
   KNOWN=$(sqlite3 "$DB_FILE" 'SELECT COUNT(*) FROM devices;' 2>/dev/null || echo 0)
   echo "Known devices: $KNOWN"
 fi
-warn "The Web UI has no authentication. Keep TCP/8080 restricted to trusted LAN/VPN networks."
+if [[ -z "$(cfg_get WEBUI_PASSWORD_HASH)" ]]; then
+  warn "The Web UI has no password yet. Set one on its Settings tab."
+fi
+warn "Keep TCP/8080 restricted to trusted LAN/VPN networks."
