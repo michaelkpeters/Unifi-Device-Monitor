@@ -26,13 +26,20 @@ class WebUITests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.client = webui.app.test_client()
+        webui.failures.clear()
+        conn = webui.get_db()
+        conn.execute("CREATE TABLE devices(mac TEXT, name TEXT, ip TEXT, connection_type TEXT, first_seen TEXT, last_seen TEXT)")
+        conn.close()
 
     def write(self, text):
         with open(self.config, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def post(self, path, **form):
-        r = self.client.post(path, data={"csrf": webui.CSRF_TOKEN, **form}, follow_redirects=True)
+    def post(self, path, client=None, **form):
+        client = client or self.client
+        with client.session_transaction() as session:
+            token = session.setdefault("csrf", "test-token")
+        r = client.post(path, data={"csrf": token, **form}, follow_redirects=True)
         return r.status_code, r.get_data(as_text=True)
 
     def saved(self):
@@ -55,7 +62,7 @@ class WebUITests(unittest.TestCase):
             text = f.read()
         self.assertTrue(text.startswith(BASE))
         self.assertNotIn("pa $s=1", text)
-        self.assertEqual(os.listdir(os.path.dirname(self.config)), ["config.env"])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.config))), ["config.env", "devices.db"])
 
     def test_secrets_are_never_rendered(self):
         self.write(BASE + "DISCORD_WEBHOOK=https://d/HIDE1\nNTFY_URL=https://n/t\nNTFY_TOKEN=HIDE2\nWEBHOOK_URL=https://w/HIDE3\n")
@@ -102,7 +109,6 @@ class WebUITests(unittest.TestCase):
 
     def test_devices_page_keeps_hostile_names_out_of_scripts(self):
         conn = webui.get_db()
-        conn.execute("CREATE TABLE devices(mac TEXT, name TEXT, ip TEXT, connection_type TEXT, first_seen TEXT, last_seen TEXT)")
         conn.execute("INSERT INTO devices VALUES('aa', ?, '', 'WIRED', '', '')", ("');alert(1)//\"><script>",))
         conn.commit()
         conn.close()
@@ -112,6 +118,58 @@ class WebUITests(unittest.TestCase):
         self.assertIn("/settings", page)
         self.post("/delete/aa")
         self.assertIn("Known Devices: <strong>0<", self.client.get("/").get_data(as_text=True))
+
+    def set_password(self, password, **form):
+        return self.post("/settings/login", new=password, repeat=password, **form)
+
+    def test_login_protects_every_page(self):
+        self.assertEqual(self.set_password("correct horse")[0], 200)
+        self.assertNotIn("correct horse", str(self.saved()))
+        self.assertEqual(self.client.get("/settings").status_code, 200)  # stays logged in
+
+        other = webui.app.test_client()
+        for rule in webui.app.url_map.iter_rules():
+            if rule.endpoint == "login":
+                continue
+            path = rule.rule.replace("<name>", "email").replace("<mac>", "aa").replace("<path:filename>", "x")
+            method = "POST" if "POST" in rule.methods else "GET"
+            with self.subTest(path=path):
+                r = other.open(path, method=method)
+                self.assertEqual((r.status_code, r.location), (302, "/login"))
+
+        self.assertEqual(self.post("/login", other, password="wrong")[0], 401)
+        self.post("/login", other, password="correct horse")
+        self.assertEqual(other.get("/settings").status_code, 200)
+        self.post("/logout", other)
+        self.assertEqual(other.get("/settings").status_code, 302)
+
+    def test_changing_password_needs_current_and_ends_other_sessions(self):
+        self.set_password("first password")
+        other = webui.app.test_client()
+        self.post("/login", other, password="first password")
+        self.assertEqual(self.set_password("second password", current="nope")[0], 400)
+        self.assertEqual(self.post("/settings/login/delete", current="nope")[0], 400)
+        self.assertEqual(other.get("/settings").status_code, 200)
+        self.assertEqual(self.set_password("second password", current="first password")[0], 200)
+        self.assertEqual(other.get("/settings").status_code, 302)
+
+        self.post("/settings/login/delete", current="second password")
+        self.assertEqual(other.get("/settings").status_code, 200)
+
+    def test_bad_new_passwords_are_rejected(self):
+        self.assertEqual(self.set_password("short")[0], 400)
+        self.assertEqual(self.post("/settings/login", new="long enough", repeat="different")[0], 400)
+        self.assertNotIn("WEBUI_PASSWORD_HASH", self.saved())
+
+    def test_repeated_wrong_passwords_are_blocked(self):
+        self.set_password("correct horse")
+        other = webui.app.test_client()
+        for _ in range(5):
+            self.post("/login", other, password="wrong")
+        self.assertIn("Too many", self.post("/login", other, password="correct horse")[1])
+        with mock.patch.object(webui.time, "monotonic", return_value=webui.time.monotonic() + 61):
+            self.post("/login", other, password="correct horse")
+        self.assertEqual(other.get("/settings").status_code, 200)
 
 
 if __name__ == "__main__":

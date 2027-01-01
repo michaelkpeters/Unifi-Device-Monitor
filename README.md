@@ -13,6 +13,7 @@ It also provides a small LAN-only web UI for viewing the learned-device database
 - Simple dark-mode web UI on TCP/8080
 - Search by device name, IP address, or MAC address
 - **Settings** tab to view, add, edit, test, and delete notification channels
+- Optional password login for the web UI
 - One-click **Forget** action for old devices
 - Initial baseline prevents alert storms during first installation
 - Runs as two systemd services
@@ -269,7 +270,13 @@ When an existing configuration is detected, choose to keep it. You can then add 
 
 ## Security notes
 
-The web UI intentionally has **no authentication**. It is designed for a trusted home LAN or VPN. Anyone who can reach it can change or delete notification channels, so restrict access to people you trust.
+The web UI has an **optional login, which is off by default**. Until you set a password, anyone who can reach the page can change or delete notification channels. Set one under **Settings > Web UI login**.
+
+- Only a hash of the password is stored, as `WEBUI_PASSWORD_HASH` in `config.env`.
+- Five wrong passwords in a row block that address for a minute.
+- Changing the password logs out other browsers, and so does restarting the web UI.
+- **Forgot the password?** Blank `WEBUI_PASSWORD_HASH` in `config.env` and reload the page.
+- The page is served over plain HTTP, so the password is not encrypted on the network. Put it behind an HTTPS reverse proxy if that matters to you.
 
 Do not expose TCP/8080 directly to the Internet. If remote access is required, use a VPN or place the service behind an authenticated reverse proxy.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added an optional password login for the web UI, set on the Settings tab.
 - Added email (SMTP), ntfy, Telegram, Pushover, and generic webhook notifications alongside Discord.
 - Discord is now optional; existing configurations keep working unchanged.
 - Added a Settings tab to the web UI to view, add, edit, test, and delete notification channels.
